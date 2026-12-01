@@ -49,12 +49,12 @@
       "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 }
     },
     {
-      "title": "Kafka Consumer Read Rate (msg/sec)",
+      "title": "Kafka Consumer Offset Rate (msg/sec)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(rate(kafka_consumergroup_current_offset[1m])) by (consumergroup)",
+          "expr": "sum(rate(kafka_consumergroup_current_offset{consumergroup=\"orders_consumer_group\"}[1m])) by (consumergroup)",
           "legendFormat": "{{consumergroup}}",
           "refId": "A"
         }
@@ -62,7 +62,7 @@
       "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 }
     },
     {
-      "title": "ML Predictions Distribution by Category (Drift Monitor)",
+      "title": "ML Predictions Distribution by Category",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -81,7 +81,25 @@
           "refId": "A"
         }
       ],
-      "gridPos": { "x": 0, "y": 16, "w": 16, "h": 8 }
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 }
+    },
+    {
+      "title": "ML Prediction Confidence (p50 & p95)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(prediction_confidence_bucket[1m])) by (le))",
+          "legendFormat": "p50 confidence",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(prediction_confidence_bucket[1m])) by (le))",
+          "legendFormat": "p95 confidence",
+          "refId": "B"
+        }
+      ],
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 }
     },
     {
       "title": "In-Memory Cache Hits Rate",
@@ -94,7 +112,7 @@
           "refId": "A"
         }
       ],
-      "gridPos": { "x": 16, "y": 16, "w": 8, "h": 8 }
+      "gridPos": { "x": 0, "y": 24, "w": 24, "h": 6 }
     }
   ],
   "schemaVersion": 38

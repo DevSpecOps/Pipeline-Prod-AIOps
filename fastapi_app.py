@@ -2,30 +2,35 @@ import os
 import time
 import asyncio
 import logging
+import numpy as np
 import pandas as pd
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, BackgroundTasks
+from fastapi import FastAPI, Request, BackgroundTasks, Response
 from pydantic import BaseModel
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.pipeline import make_pipeline
 from clickhouse_driver import Client as SyncClient
 from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
-from fastapi import Response
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 CLICKHOUSE_HOST = os.getenv('CLICKHOUSE_HOST', 'clickhouse')
 
-# Global state
-clf, le_cat = None, None
+# Global state (paired tuple: (clf, le_cat))
+model_state = None
 model_ready = False
 
 # Prometheus metrics
 REQUESTS = Counter('http_requests_total', 'Total HTTP requests', ['method', 'endpoint'])
 REQUEST_DURATION = Histogram('http_request_duration_seconds', 'HTTP request duration', ['method', 'endpoint'])
 PREDICTION_COUNTER = Counter('predictions_total', 'Total predictions made', ['category'])
+PREDICTION_CONFIDENCE = Histogram(
+    'prediction_confidence',
+    'Maximum predicted class probability',
+    buckets=[0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0]
+)
 CACHE_HITS = Counter('cache_hits_total', 'Cache hits', ['endpoint'])
 PREDICTION_ERRORS = Counter('prediction_errors_total', 'Total failed model predictions', ['reason'])
 
@@ -46,7 +51,7 @@ def set_to_cache(key, value, ttl=CACHE_TTL):
     _cache[key] = (value, time.time() + ttl)
 
 def _train_sync():
-    global clf, le_cat, model_ready
+    global model_state, model_ready
     try:
         client = SyncClient(host=CLICKHOUSE_HOST, user='default', password='')
         data = client.execute('SELECT amount, product_category FROM orders')
@@ -60,7 +65,7 @@ def _train_sync():
         new_le_cat = LabelEncoder()
         df['cat_enc'] = new_le_cat.fit_transform(df['product_category'])
 
-        X = df[['amount']].values 
+        X = df[['amount']].values
         y_cat = df['cat_enc'].values
 
         new_clf = make_pipeline(
@@ -69,13 +74,13 @@ def _train_sync():
         )
         new_clf.fit(X, y_cat)
 
-        le_cat = new_le_cat
-        clf = new_clf
+        # Atomic swap of paired model and encoder + cache invalidation
+        model_state = (new_clf, new_le_cat)
+        _cache.clear()
         model_ready = True
         logger.info(f"Models retrained on {len(data)} samples")
     except Exception as e:
         logger.error(f"Training error: {e}")
-
 
 async def train_models_async():
     await asyncio.to_thread(_train_sync)
@@ -108,23 +113,25 @@ async def metrics_middleware(request: Request, call_next):
     return response
 
 async def get_prediction(user_id: int, amount: float):
-    global clf, le_cat
-    if not model_ready or clf is None:
+    current_state = model_state
+    if not model_ready or current_state is None:
         return None, False
-        
+
     cache_key = f"pred_{user_id}_{amount}"
     cached = get_from_cache(cache_key)
     if cached is not None:
         return cached, True
-        
+
     try:
-        X_pred = [[amount]]
-        cat_enc = clf.predict(X_pred)[0]
-        category = le_cat.inverse_transform([cat_enc])[0]
-        
-        amount_pred = amount 
-        
-        result = (category, float(amount_pred))
+        clf_local, le_cat_local = current_state
+        X_pred = [[float(amount)]]
+        probs = clf_local.predict_proba(X_pred)[0]
+        pred_idx = int(np.argmax(probs))
+        category = le_cat_local.inverse_transform([pred_idx])[0]
+        confidence = float(probs[pred_idx])
+        amount_pred = float(amount)
+
+        result = (category, amount_pred, confidence)
         set_to_cache(cache_key, result)
         return result, False
     except Exception as e:
@@ -136,6 +143,7 @@ class PredictionResponse(BaseModel):
     user_id: int
     predicted_category: str
     predicted_amount: float
+    confidence: float = 0.0
     from_cache: bool = False
 
 @app.get("/predict/{user_id}", response_model=PredictionResponse)
@@ -143,19 +151,21 @@ async def predict(user_id: int, amount: float = 0.0):
     result, from_cache = await get_prediction(user_id, amount)
     if result is None:
         if not model_ready:
-            return PredictionResponse(user_id=user_id, predicted_category="no_data", predicted_amount=0.0, from_cache=False)
+            return PredictionResponse(user_id=user_id, predicted_category="no_data", predicted_amount=0.0, confidence=0.0, from_cache=False)
         else:
-            return PredictionResponse(user_id=user_id, predicted_category="error", predicted_amount=0.0, from_cache=False)
-            
-    category, amount_pred = result
+            return PredictionResponse(user_id=user_id, predicted_category="error", predicted_amount=0.0, confidence=0.0, from_cache=False)
+
+    category, amount_pred, confidence = result
     if from_cache:
         CACHE_HITS.labels(endpoint="/predict").inc()
     PREDICTION_COUNTER.labels(category=category).inc()
-    
+    PREDICTION_CONFIDENCE.observe(confidence)
+
     return PredictionResponse(
         user_id=user_id,
         predicted_category=category,
         predicted_amount=amount_pred,
+        confidence=round(confidence, 4),
         from_cache=from_cache
     )
 
