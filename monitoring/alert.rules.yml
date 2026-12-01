@@ -2,7 +2,12 @@ groups:
   - name: ml_pipeline_alerts
     rules:
       - alert: KafkaConsumerLagHigh
-        expr: sum(kafka_consumergroup_lag) by (consumergroup, topic) > 1000
+        expr: |
+          sum(
+            kafka_consumergroup_lag{
+              consumergroup="orders_consumer_group"
+            }
+          ) by (consumergroup, topic) > 1000
         for: 5m
         labels:
           severity: warning
@@ -29,8 +34,9 @@ groups:
             / ignoring(category) group_left
             sum(rate(predictions_total[5m]))
           ) > 0.85
-          and
-          sum(increase(predictions_total[5m])) > 30
+          and on() (
+            sum(increase(predictions_total[5m])) > 30
+          )
         for: 3m
         labels:
           severity: critical
