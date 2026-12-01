@@ -1,0 +1,39 @@
+groups:
+  - name: ml_pipeline_alerts
+    rules:
+      - alert: KafkaConsumerLagHigh
+        expr: sum(kafka_consumergroup_lag) by (consumergroup, topic) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Kafka consumer lag (group {{ $labels.consumergroup }})"
+          description: "Consumer lag has exceeded 1000 messages for more than 5 minutes (current value: {{ $value }}). Consumer is falling behind ClickHouse ingestion."
+
+      - alert: FastApiHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{endpoint=~"/predict.*"}[5m])) by (le)) > 0.5
+          and
+          sum(rate(http_requests_total{endpoint=~"/predict.*"}[5m])) > 1
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High FastAPI inference latency (p95 > 500 ms)"
+          description: "The 95th percentile latency for /predict endpoint has remained above 0.5s for more than 3 minutes (current value: {{ $value | printf \"%.2f\" }}s)."
+
+      - alert: ModelPredictionClassSkew
+        expr: |
+          (
+            sum(rate(predictions_total[5m])) by (category)
+            / ignoring(category) group_left
+            sum(rate(predictions_total[5m]))
+          ) > 0.85
+          and
+          sum(increase(predictions_total[5m])) > 30
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Anomalous prediction class skew detected (category {{ $labels.category }})"
+          description: "Share of predicted category {{ $labels.category }} exceeds 85% of all model outputs for 3 minutes. Check feature preprocessing pipeline and scaler."

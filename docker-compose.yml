@@ -29,6 +29,18 @@ services:
       retries: 15
       start_period: 90s
 
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:latest
+    command:
+      - "--kafka.server=kafka:9092"
+    ports:
+      - "9308:9308"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+
   clickhouse:
     image: clickhouse/clickhouse-server:latest
     volumes:
@@ -94,6 +106,7 @@ services:
     image: prom/prometheus:latest
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./monitoring/alert.rules.yml:/etc/prometheus/alert.rules.yml
     ports:
       - "9090:9090"
     command:

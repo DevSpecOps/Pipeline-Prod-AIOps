@@ -27,6 +27,7 @@ REQUESTS = Counter('http_requests_total', 'Total HTTP requests', ['method', 'end
 REQUEST_DURATION = Histogram('http_request_duration_seconds', 'HTTP request duration', ['method', 'endpoint'])
 PREDICTION_COUNTER = Counter('predictions_total', 'Total predictions made', ['category'])
 CACHE_HITS = Counter('cache_hits_total', 'Cache hits', ['endpoint'])
+PREDICTION_ERRORS = Counter('prediction_errors_total', 'Total failed model predictions', ['reason'])
 
 # Simple in-memory cache
 _cache = {}
@@ -49,29 +50,32 @@ def _train_sync():
     try:
         client = SyncClient(host=CLICKHOUSE_HOST, user='default', password='')
         data = client.execute('SELECT amount, product_category FROM orders')
-        
+
         if not data:
             logger.info("No data in ClickHouse, waiting for next cycle")
             return
-            
+
         df = pd.DataFrame(data, columns=['amount', 'product_category'])
-        
-        le_cat = LabelEncoder()
-        df['cat_enc'] = le_cat.fit_transform(df['product_category'])
-        
+
+        new_le_cat = LabelEncoder()
+        df['cat_enc'] = new_le_cat.fit_transform(df['product_category'])
+
         X = df[['amount']].values 
         y_cat = df['cat_enc'].values
-        
-        clf = make_pipeline(
+
+        new_clf = make_pipeline(
             StandardScaler(),
-            LogisticRegression(multi_class='multinomial', max_iter=1000)
+            LogisticRegression(max_iter=1000)
         )
-        
-        clf.fit(X, y_cat)
+        new_clf.fit(X, y_cat)
+
+        le_cat = new_le_cat
+        clf = new_clf
         model_ready = True
         logger.info(f"Models retrained on {len(data)} samples")
     except Exception as e:
         logger.error(f"Training error: {e}")
+
 
 async def train_models_async():
     await asyncio.to_thread(_train_sync)
@@ -125,6 +129,7 @@ async def get_prediction(user_id: int, amount: float):
         return result, False
     except Exception as e:
         logger.error(f"Prediction error: {e}")
+        PREDICTION_ERRORS.labels(reason=type(e).__name__).inc()
         return None, False
 
 class PredictionResponse(BaseModel):
