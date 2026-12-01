@@ -41,7 +41,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(kafka_consumergroup_lag) by (consumergroup, topic)",
+          "expr": "sum(kafka_consumergroup_lag{consumergroup=\"orders_consumer_group\"}) by (consumergroup, topic)",
           "legendFormat": "{{consumergroup}} ({{topic}})",
           "refId": "A"
         }

@@ -17,7 +17,12 @@ def signal_handler(sig, frame):
 signal.signal(signal.SIGINT, signal_handler)
 signal.signal(signal.SIGTERM, signal_handler)
 
-def test_consumer_lag(stop_time=60, recovery_time=120, bootstrap_servers='localhost:9092'):
+def test_consumer_lag(
+    stop_time=60,
+    recovery_time=120,
+    bootstrap_servers='localhost:29092',
+    consumer_group='orders_consumer_group'
+):
     logger.info(f"Starting consumer lag test: stop for {stop_time}s, recover for {recovery_time}s")
     logger.info("Stopping consumer container...")
     if not stop_container('pipeline-prod-aiops-consumer-1'):
@@ -33,10 +38,19 @@ def test_consumer_lag(stop_time=60, recovery_time=120, bootstrap_servers='localh
         return
 
     logger.info("Monitoring consumer lag...")
+    logger.info("Monitoring committed lag for group: %s", consumer_group)
     start_recovery = time.time()
     lag_history = []
     while running and (time.time() - start_recovery) < recovery_time:
-        lag = get_consumer_lag(bootstrap_servers='localhost:29092')
+        lag = get_consumer_lag(
+            consumer_group=consumer_group,
+            topic='orders_topic',
+            bootstrap_servers=bootstrap_servers
+        )
+        if lag < 0:
+            logger.warning("Unable to retrieve consumer lag")
+            time.sleep(5)
+            continue
         lag_history.append((time.time() - start_recovery, lag))
         logger.info(f"Recovery time: {time.time() - start_recovery:.0f}s, Lag: {lag}")
         if lag == 0:
@@ -52,9 +66,9 @@ def test_consumer_lag(stop_time=60, recovery_time=120, bootstrap_servers='localh
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=df['time'], y=df['lag'], name='Lag'))
         fig.update_layout(
-            title='Consumer Lag Recovery',
+            title=f'Committed Consumer Lag Recovery: {consumer_group}',
             xaxis_title='Recovery Time (s)',
-            yaxis_title='Lag',
+            yaxis_title='Committed Lag (messages)',
             template='plotly_white'
         )
         fig.write_html('consumer_lag_results.html')

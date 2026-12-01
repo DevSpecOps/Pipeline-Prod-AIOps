@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from clickhouse_driver import Client
-from kafka import KafkaConsumer, KafkaAdminClient
+from kafka import KafkaConsumer, KafkaAdminClient, TopicPartition
 from kafka.errors import NoBrokersAvailable
 
 # Logging setup
@@ -65,31 +65,66 @@ def get_clickhouse_row_count():
     result = client.execute("SELECT count(*) FROM orders")
     return result[0][0] if result else 0
 
-# Kafka lag
-def get_consumer_lag(consumer_group='my-consumer-group', bootstrap_servers='localhost:9092'):
+# Kafka committed lag (without joining the production consumer group)
+def get_consumer_lag(
+    consumer_group='orders_consumer_group',
+    topic='orders_topic',
+    bootstrap_servers='localhost:29092'
+):
+    """
+    Read committed consumer lag without joining the monitored group.
+    Lag = log end offset - committed consumer offset.
+    """
+    admin = None
+    probe = None
     try:
-        consumer = KafkaConsumer(
-            'orders_topic',
+        admin = KafkaAdminClient(
             bootstrap_servers=bootstrap_servers,
-            group_id=consumer_group,
-            auto_offset_reset='earliest',
+            client_id='consumer-lag-monitor'
+        )
+        # No group_id: this client does not join a consumer group or trigger rebalance.
+        probe = KafkaConsumer(
+            bootstrap_servers=bootstrap_servers,
+            client_id='consumer-lag-probe',
             enable_auto_commit=False
         )
-        consumer.subscribe(['orders_topic'])
-        consumer.poll(timeout_ms=1000)
-        partitions = consumer.assignment()
-        if not partitions:
+        partition_ids = probe.partitions_for_topic(topic)
+        if not partition_ids:
+            logging.warning("No partitions found for topic %s", topic)
             return 0
-        positions = {tp: consumer.position(tp) for tp in partitions}
-        end_offsets = consumer.end_offsets(partitions)
-        lag = 0
+        partitions = [
+            TopicPartition(topic, partition)
+            for partition in sorted(partition_ids)
+        ]
+        # Read committed offsets of the actual production consumer group.
+        committed_offsets = admin.list_consumer_group_offsets(
+            consumer_group,
+            partitions=partitions
+        )
+        end_offsets = probe.end_offsets(partitions)
+        beginning_offsets = probe.beginning_offsets(partitions)
+        total_lag = 0
         for tp in partitions:
-            lag += end_offsets[tp] - positions[tp]
-        consumer.close()
-        return lag
-    except Exception as e:
-        logging.error(f"Error getting lag: {e}")
+            metadata = committed_offsets.get(tp)
+            if metadata is None or metadata.offset < 0:
+                # Production consumer uses auto_offset_reset='earliest'.
+                current_offset = beginning_offsets[tp]
+            else:
+                current_offset = max(
+                    beginning_offsets[tp],
+                    min(metadata.offset, end_offsets[tp])
+                )
+            partition_lag = max(0, end_offsets[tp] - current_offset)
+            total_lag += partition_lag
+        return total_lag
+    except Exception:
+        logging.exception("Failed to read lag for consumer group %s", consumer_group)
         return -1
+    finally:
+        if probe is not None:
+            probe.close()
+        if admin is not None:
+            admin.close()
 
 # Plotting
 def plot_latency_rps(results, output_file='latency_rps.html'):
