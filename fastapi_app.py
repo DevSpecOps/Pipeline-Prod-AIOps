@@ -139,7 +139,8 @@ async def get_prediction(user_id: int, amount: float):
         amount_pred = float(amount)
 
         result = (category, amount_pred, confidence)
-        set_to_cache(cache_key, result)
+        if model_state is not None and model_state[2] == model_version:
+            set_to_cache(cache_key, result)
         return result, False
     except Exception as e:
         logger.error(f"Prediction error: {e}")
