@@ -57,11 +57,13 @@ docker-compose up -d --build
 3. Verify services:
 
    | Service | URL | Credentials |
-   |---------|-----|-------------|
-   | API Docs | http://localhost:8000/docs | — |
-   | Dashboard | http://localhost:8501 | — |
-   | Prometheus | http://localhost:9090 | — |
-   | Grafana | http://localhost:3001 | admin / admin |
+|---------|-----|-------------|
+| API Docs | http://localhost:8000/docs | — |
+| Dashboard | http://localhost:8501 | — |
+| Prometheus | http://localhost:9090 | — |
+| Grafana | http://localhost:3001 | admin / admin |
+| Alertmanager | http://localhost:9093 | — |
+| Mailpit (SMTP UI) | http://localhost:8025 | — |
 
 4. Check data flow:
    Producer (simulates events) -> Kafka -> Consumer (writes to ClickHouse) -> API (serves predictions)
@@ -110,8 +112,9 @@ python load_tests/test_consumer_lag.py
 
 ### Monitoring
 
-- Prometheus scrapes metrics from the `/metrics` endpoint (HTTP request duration, count, predictions).
-- Grafana is pre-provisioned and can be accessed via port 3001.
+- Prometheus scrapes metrics from `/metrics` (`api:8000`) and `kafka-exporter:9308` every 5 seconds and evaluates alerting rules from `monitoring/alert.rules.yml`.
+- Grafana is pre-provisioned (`grafana/provisioning/dashboards/mlops_observability.json`) and accessible via port `3001`.
+- Alertmanager (`:9093`) routes firing alerts to Mailpit (`:8025`) for local SMTP verification.
 
 ---
 
@@ -129,10 +132,10 @@ python load_tests/test_consumer_lag.py
 ```text
 Pipeline-Prod-AIOps/
 ├── .github/                   # CI/CD workflows
-├── grafana/                   # Grafana dashboards and provisioning
+├── grafana/                   # Grafana dashboards and provisioning (mlops_observability.json)
 ├── k8s/                       # Kubernetes manifests (planned/optional)
 ├── load_tests/                # Load testing suite (Locust scripts)
-├── monitoring/                # Prometheus configuration (prometheus.yml)
+├── monitoring/                # Prometheus configuration (prometheus.yml) and alerting (alert.rules.yml, alertmanager.yml)
 ├── tests/                     # Pytest unit tests
 ├── docker-compose.yml         # Main orchestration file
 ├── Dockerfile.api             # API Dockerfile

@@ -91,7 +91,7 @@ def get_consumer_lag(
         partition_ids = probe.partitions_for_topic(topic)
         if not partition_ids:
             logging.warning("No partitions found for topic %s", topic)
-            return 0
+            return -1
         partitions = [
             TopicPartition(topic, partition)
             for partition in sorted(partition_ids)
