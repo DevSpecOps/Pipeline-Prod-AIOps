@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 CLICKHOUSE_HOST = os.getenv('CLICKHOUSE_HOST', 'clickhouse')
 
-# Global state (paired tuple: (clf, le_cat))
+# Global state: tuple (clf, le_cat, model_version)
 model_state = None
 model_ready = False
 
@@ -50,6 +50,11 @@ def get_from_cache(key):
 def set_to_cache(key, value, ttl=CACHE_TTL):
     _cache[key] = (value, time.time() + ttl)
 
+def normalize_endpoint(path: str) -> str:
+    if path.startswith("/predict/"):
+        return "/predict/{user_id}"
+    return path
+
 def _train_sync():
     global model_state, model_ready
     try:
@@ -74,11 +79,12 @@ def _train_sync():
         )
         new_clf.fit(X, y_cat)
 
-        # Atomic swap of paired model and encoder + cache invalidation
-        model_state = (new_clf, new_le_cat)
+        # Atomic swap with version bump + cache invalidation
+        next_version = model_state[2] + 1 if model_state is not None else 1
+        model_state = (new_clf, new_le_cat, next_version)
         _cache.clear()
         model_ready = True
-        logger.info(f"Models retrained on {len(data)} samples")
+        logger.info(f"Models retrained on {len(data)} samples (version={next_version})")
     except Exception as e:
         logger.error(f"Training error: {e}")
 
@@ -108,8 +114,9 @@ async def metrics_middleware(request: Request, call_next):
     start = time.time()
     response = await call_next(request)
     duration = time.time() - start
-    REQUESTS.labels(method=request.method, endpoint=request.url.path).inc()
-    REQUEST_DURATION.labels(method=request.method, endpoint=request.url.path).observe(duration)
+    endpoint = normalize_endpoint(request.url.path)
+    REQUESTS.labels(method=request.method, endpoint=endpoint).inc()
+    REQUEST_DURATION.labels(method=request.method, endpoint=endpoint).observe(duration)
     return response
 
 async def get_prediction(user_id: int, amount: float):
@@ -117,13 +124,13 @@ async def get_prediction(user_id: int, amount: float):
     if not model_ready or current_state is None:
         return None, False
 
-    cache_key = f"pred_{user_id}_{amount}"
+    clf_local, le_cat_local, model_version = current_state
+    cache_key = f"pred_{model_version}_{user_id}_{amount}"
     cached = get_from_cache(cache_key)
     if cached is not None:
         return cached, True
 
     try:
-        clf_local, le_cat_local = current_state
         X_pred = [[float(amount)]]
         probs = clf_local.predict_proba(X_pred)[0]
         pred_idx = int(np.argmax(probs))
@@ -157,7 +164,7 @@ async def predict(user_id: int, amount: float = 0.0):
 
     category, amount_pred, confidence = result
     if from_cache:
-        CACHE_HITS.labels(endpoint="/predict").inc()
+        CACHE_HITS.labels(endpoint="/predict/{user_id}").inc()
     PREDICTION_COUNTER.labels(category=category).inc()
     PREDICTION_CONFIDENCE.observe(confidence)
 

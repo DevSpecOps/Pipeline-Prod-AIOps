@@ -56,8 +56,8 @@ docker-compose up -d --build
 
 3. Verify services:
 
-   | Service | URL | Credentials |
-|---------|-----|-------------|
+| Service | URL | Credentials |
+| :--- | :--- | :--- |
 | API Docs | http://localhost:8000/docs | — |
 | Dashboard | http://localhost:8501 | — |
 | Prometheus | http://localhost:9090 | — |
